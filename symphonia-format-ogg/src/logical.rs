@@ -223,57 +223,64 @@ impl LogicalStream {
                 ts
             }
             else {
-                let is_single_page_stream =
-                    page.header.is_last_page && (is_init_page || self.is_single_page_stream());
-
-                // The lower-bound for the page's start timestamp.
-                let page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);
-
-                if is_single_page_stream {
-                    // In a single-page stream that begins at t = 0, the page end timestamp is the
-                    // exact length of valid (no delay or padding) frames. Therefore, the page start
-                    // timestamp is known to be equal to -delay frames. All additional frames are
-                    // padding.
-                    //
-                    // If the stream does not start at t = 0, then it is not possible to determine
-                    // whether frames should be discarded from the start or the end of the stream.
-                    // Therefore, we assume t = 0 for the remainder.
-                    let total_dur_no_padding =
-                        match total_pkt_discard.checked_add((page_end_ts.get() as u64).into()) {
-                            Some(v) => v,
-                            None => return decode_error("ogg: duration overflow"),
-                        };
-
-                    if total_pkt_dur >= total_dur_no_padding {
-                        // The total packet duration is >= delay + valid (assuming t = 0) frames,
-                        // the extra frames must be padding.
-                        //
-                        // If the assumption the stream begins at t = 0 is false, then the following
-                        // misbehaviour will occur:
-                        //
-                        // If the encoder set t < 0 to discard additional frames at the start of the
-                        // stream, then the additional frames will be discard from the end, not the
-                        // beginning.
-                        //
-                        // If the encoder set t > 0 to indicate the media begins later, then no
-                        // padding frames will get discarded.
-                        Timestamp::from(-(total_pkt_discard.get() as i64))
-                    }
-                    else {
-                        // Stream starts at t > 0.
-                        page_start_ts_raw
-                    }
+                // When the previous page's end timestamp is unavailable, try to use the
+                // start bound if this page matches. This handles re-reading the first
+                // bitstream page after a reset (e.g., during a seek).
+                if self.start_bound.is_some_and(|b| b.seq == page.header.sequence) {
+                    self.start_bound.unwrap().ts
                 }
                 else {
-                    // In a multi-page stream, all pages other than the last have no padding.
-                    // Therefore, the naive calculation is always valid because the total packet
-                    // duration would only include valid or discarded frames.
-                    //
-                    // For the last page, this calculation fails because the total packet duration
-                    // includes the padding and it is not possible to know how many frames are
-                    // valid. If the end bound is known, the correct page start timestamp can be
-                    // found.
-                    page_start_ts_raw
+                    let is_single_page_stream =
+                        page.header.is_last_page && (is_init_page || self.is_single_page_stream());
+
+                    // The lower-bound for the page's start timestamp.
+                    let mut page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);
+
+                    // After a mapper reset (e.g., during a seek), the first packet may
+                    // carry a spurious trim_start (discard) that reflects the reset, not
+                    // the actual stream position. Since we already ruled out the start
+                    // page above, any non-zero trim_start on the first new packet is an
+                    // artifact. Correct page_start_ts by adding it back.
+                    if let Some(first_pkt) = self.packets.iter().skip(num_prev_packets).next() {
+                        page_start_ts_raw = page_start_ts_raw.saturating_add(first_pkt.trim_start);
+                    }
+
+                    if is_single_page_stream {
+                        // In a single-page stream that begins at t = 0, the page end timestamp
+                        // is the exact length of valid (no delay or padding) frames. Therefore,
+                        // the page start timestamp is known to be equal to -delay frames. All
+                        // additional frames are padding.
+                        //
+                        // If the stream does not start at t = 0, then it is not possible to
+                        // determine whether frames should be discarded from the start or the end
+                        // of the stream. Therefore, we assume t = 0 for the remainder.
+                        let total_dur_no_padding =
+                            match total_pkt_discard.checked_add((page_end_ts.get() as u64).into()) {
+                                Some(v) => v,
+                                None => return decode_error("ogg: duration overflow"),
+                            };
+
+                        if total_pkt_dur >= total_dur_no_padding {
+                            // The total packet duration is >= delay + valid (assuming t = 0)
+                            // frames, the extra frames must be padding.
+                            Timestamp::from(-(total_pkt_discard.get() as i64))
+                        }
+                        else {
+                            // Stream starts at t > 0.
+                            page_start_ts_raw
+                        }
+                    }
+                    else {
+                        // In a multi-page stream, all pages other than the last have no padding.
+                        // Therefore, the naive calculation is always valid because the total
+                        // packet duration would only include valid or discarded frames.
+                        //
+                        // For the last page, this calculation fails because the total packet
+                        // duration includes the padding and it is not possible to know how many
+                        // frames are valid. If the end bound is known, the correct page start
+                        // timestamp can be found.
+                        page_start_ts_raw
+                    }
                 }
             };
 
@@ -540,7 +547,10 @@ impl LogicalStream {
             // Start bound is known, and this is the first bitstream page.
             Some(b) if b.seq == page.header.sequence => b.ts,
             // Start bound is known, but this is not the first bitstream page.
-            Some(_) => page_start_ts_raw,
+            // For a non-first page, the first packet's discard from the freshly
+            // created parser is an artifact of not knowing the previous packet.
+            // Correct page_start_ts by adding the discard back.
+            Some(_) => page_start_ts_raw.saturating_add(total_pkt_discard),
             // Start bound is not known. Assume this is the first bitstream page.
             None if page_start_ts_raw.is_negative() => {
                 Timestamp::new(-(total_pkt_discard.get() as i64))
