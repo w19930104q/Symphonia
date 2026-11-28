@@ -143,3 +143,73 @@ fn overlap_add(out: &mut [f32], left: &[f32], right: &[f32], win: &[f32]) {
         *out = s0 * w0 + s1 * w1;
     }
 }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn test_dsp_channel_reset_clears_overlap() {
+            let mut channel = DspChannel::new(8, 10);
+            channel.overlap.fill(0.5);
+            channel.reset();
+            assert!(channel.overlap.iter().all(|&x| x == 0.0));
+        }
+
+        #[test]
+        fn test_dsp_reset_clears_prev_block_flag() {
+            let mut dsp = Dsp {
+                channels: vec![DspChannel::new(8, 10)],
+                imdct_short: Imdct::new(128),
+                imdct_long: Imdct::new(512),
+                windows: Windows::new(256, 1024),
+                prev_block_flag: Some(true),
+            };
+            dsp.reset();
+            assert!(dsp.prev_block_flag.is_none());
+            assert!(dsp.channels[0].overlap.iter().all(|&x| x == 0.0));
+        }
+
+        #[test]
+        fn test_overlap_add_tail_windowing() {
+            let n = 256;
+            let left: Vec<f32> = (0..n).map(|i| (i + 1) as f32).collect();
+            let right: Vec<f32> = vec![0.0; n];
+            let win: Vec<f32> = (0..n).map(|i| (i as f32 + 0.5) / n as f32).collect();
+            let mut out = vec![0.0; n];
+
+            overlap_add(&mut out, &left, &right, &win);
+
+            for i in 0..n {
+                let expected = left[i] * win[n - 1 - i];
+                assert!(
+                    (out[i] - expected).abs() < 1e-6,
+                    "mismatch at {i}: got {}, expected {expected}",
+                    out[i]
+                );
+            }
+        }
+
+        #[test]
+        fn test_overlap_buffer_carries_between_synth_calls() {
+            let bs0_exp: u8 = 8;
+            let bs1_exp: u8 = 10;
+            let bs1 = 1 << bs1_exp;
+
+            let mut imdct = Imdct::new(bs1 >> 1);
+            let windows = Windows::new(1 << bs0_exp, bs1);
+            let mut channel = DspChannel::new(bs0_exp, bs1_exp);
+
+            let n2 = bs1 >> 1;
+            channel.floor[..n2].fill(1.0);
+            let mut buf = vec![0.0; n2];
+
+            channel.synth(true, true, &windows, &mut imdct, &mut buf);
+
+            let has_nonzero = channel.overlap[..n2].iter().any(|&x| x != 0.0);
+            assert!(has_nonzero, "overlap buffer should contain data after synth");
+
+            channel.reset();
+            assert!(channel.overlap.iter().all(|&x| x == 0.0));
+        }
+    }

@@ -357,7 +357,41 @@ impl AudioDecoder for VorbisDecoder {
     }
 
     fn finalize(&mut self) -> FinalizeResult {
-        Default::default()
+        let result: FinalizeResult = Default::default();
+
+        // Flush the tail: the overlap buffer contains the right half of the last decoded
+        // packet's IMDCT. These samples belong to the current stream and must be windowed
+        // out before the decoder is reset or reused for another stream.
+        if let Some(prev_block_flag) = self.dsp.prev_block_flag {
+            let n2 = if prev_block_flag {
+                1 << (self.ident.bs1_exp - 1)
+            } else {
+                1 << (self.ident.bs0_exp - 1)
+            };
+
+            let win = if prev_block_flag {
+                &self.dsp.windows.long
+            } else {
+                &self.dsp.windows.short
+            };
+
+            self.buf.clear();
+            self.buf.render_uninit(Some(n2));
+
+            for (i, channel) in self.dsp.channels.iter().enumerate() {
+                let ch_idx = map_vorbis_channel(self.ident.n_channels, i);
+                if let Some(plane) = self.buf.plane_mut(ch_idx) {
+                    for (out, (&overlap, &w)) in plane[..n2]
+                        .iter_mut()
+                        .zip(channel.overlap[..n2].iter().zip(win.iter().rev()))
+                    {
+                        *out = overlap * w;
+                    }
+                }
+            }
+        }
+
+        result
     }
 
     fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
