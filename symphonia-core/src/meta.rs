@@ -767,6 +767,22 @@ impl MetadataBuilder {
         self
     }
 
+    /// Move all media-level tags and visuals into per-track metadata for the given track,
+    /// clearing the media-level containers. Returns self for chaining.
+    pub fn move_media_to_track(&mut self, track_id: u64) -> &mut Self {
+        if !self.revision.media.tags.is_empty() || !self.revision.media.visuals.is_empty() {
+            let mut track_builder = PerTrackMetadataBuilder::new(track_id);
+            for tag in self.revision.media.tags.drain(..) {
+                track_builder.add_tag(tag);
+            }
+            for visual in self.revision.media.visuals.drain(..) {
+                track_builder.add_visual(visual);
+            }
+            self.add_track(track_builder.build());
+        }
+        self
+    }
+
     /// Build and return the metadata revision.
     pub fn build(self) -> MetadataRevision {
         self.revision

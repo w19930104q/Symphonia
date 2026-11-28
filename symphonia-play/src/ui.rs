@@ -348,7 +348,17 @@ pub fn print_meta_revision(rev: &MetadataRevision) {
         }
     }
 
+    // Media visuals.
     print_visuals(&rev.info, &rev.media.visuals);
+
+    // Per-track visuals.
+    for track in &rev.per_track {
+        if !track.metadata.visuals.is_empty() {
+            print_blank();
+            print_header(&format!("Visuals for Track #{:#x} (From {})", track.track_id, rev.info.long_name));
+            print_visuals_list(&track.metadata.visuals);
+        }
+    }
 }
 
 pub fn print_tags(tags: &[Tag], depth: usize) {
@@ -395,55 +405,58 @@ pub fn print_visuals(info: &MetadataInfo, visuals: &[Visual]) {
     if !visuals.is_empty() {
         print_blank();
         print_header(&format!("Visuals (From {})", info.long_name));
+        print_visuals_list(visuals);
+    }
+}
 
-        for (idx, visual) in visuals.iter().enumerate() {
-            if let Some(usage) = visual.usage {
-                print_pair("Usage:", &format!("{usage:?}"), Bullet::Num(idx + 1), 1);
+pub fn print_visuals_list(visuals: &[Visual]) {
+    for (idx, visual) in visuals.iter().enumerate() {
+        if let Some(usage) = visual.usage {
+            print_pair("Usage:", &format!("{usage:?}"), Bullet::Num(idx + 1), 1);
+        }
+        if let Some(media_type) = &visual.media_type {
+            let bullet =
+                if visual.usage.is_some() { Bullet::None } else { Bullet::Num(idx + 1) };
+            print_pair("Media Type:", media_type, bullet, 1);
+        }
+        if let Some(dimensions) = visual.dimensions {
+            print_pair(
+                "Dimensions:",
+                &format!("{} x {} px", dimensions.width, dimensions.height),
+                Bullet::None,
+                1,
+            );
+        }
+
+        match visual.color_mode {
+            Some(ColorMode::Direct(model)) => {
+                print_pair("Color Mode:", &"Direct", Bullet::None, 1);
+                print_pair("Color Model:", &fmt_color_model(model), Bullet::None, 1);
+                print_pair("Bits/Pixel:", &model.bits_per_pixel(), Bullet::None, 1);
             }
-            if let Some(media_type) = &visual.media_type {
-                let bullet =
-                    if visual.usage.is_some() { Bullet::None } else { Bullet::Num(idx + 1) };
-                print_pair("Media Type:", media_type, bullet, 1);
-            }
-            if let Some(dimensions) = visual.dimensions {
+            Some(ColorMode::Indexed(palette)) => {
+                print_pair("Color Mode:", &"Indexed", Bullet::None, 1);
+                print_pair("Bits/Pixel:", &palette.bits_per_pixel, Bullet::None, 1);
                 print_pair(
-                    "Dimensions:",
-                    &format!("{} x {} px", dimensions.width, dimensions.height),
+                    "Color Model:",
+                    &fmt_color_model(palette.color_model),
                     Bullet::None,
                     1,
                 );
             }
+            _ => (),
+        }
 
-            match visual.color_mode {
-                Some(ColorMode::Direct(model)) => {
-                    print_pair("Color Mode:", &"Direct", Bullet::None, 1);
-                    print_pair("Color Model:", &fmt_color_model(model), Bullet::None, 1);
-                    print_pair("Bits/Pixel:", &model.bits_per_pixel(), Bullet::None, 1);
-                }
-                Some(ColorMode::Indexed(palette)) => {
-                    print_pair("Color Mode:", &"Indexed", Bullet::None, 1);
-                    print_pair("Bits/Pixel:", &palette.bits_per_pixel, Bullet::None, 1);
-                    print_pair(
-                        "Color Model:",
-                        &fmt_color_model(palette.color_model),
-                        Bullet::None,
-                        1,
-                    );
-                }
-                _ => (),
-            }
+        print_pair("Size:", &fmt_size(visual.data.len()), Bullet::None, 1);
 
-            print_pair("Size:", &fmt_size(visual.data.len()), Bullet::None, 1);
+        // Print out tags similar to how regular tags are printed.
+        if !visual.tags.is_empty() {
+            print_one("Tags:", Bullet::None, 1);
 
-            // Print out tags similar to how regular tags are printed.
-            if !visual.tags.is_empty() {
-                print_one("Tags:", Bullet::None, 1);
+            let pad = optimal_tag_key_pad(&visual.tags, MIN_PAD - 5, MAX_PAD);
 
-                let pad = optimal_tag_key_pad(&visual.tags, MIN_PAD - 5, MAX_PAD);
-
-                for (tidx, tag) in visual.tags.iter().enumerate() {
-                    print_tag(tag, Bullet::Num(tidx + 1), pad, 2);
-                }
+            for (tidx, tag) in visual.tags.iter().enumerate() {
+                print_tag(tag, Bullet::Num(tidx + 1), pad, 2);
             }
         }
     }

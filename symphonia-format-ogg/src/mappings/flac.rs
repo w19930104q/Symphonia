@@ -17,7 +17,7 @@ use symphonia_core::codecs::audio::{AudioCodecParameters, VerificationCheck};
 use symphonia_core::errors::{Result, decode_error};
 use symphonia_core::formats::Track;
 use symphonia_core::io::{BufReader, MonitorStream, ReadBytes};
-use symphonia_core::meta::MetadataBuilder;
+use symphonia_core::meta::{MetadataBuilder, PerTrackMetadataBuilder};
 use symphonia_core::units::Duration;
 use symphonia_metadata::embedded::flac::{
     FLAC_METADATA_INFO, read_flac_comment_block, read_flac_picture_block,
@@ -322,18 +322,26 @@ impl Mapper for FlacMapper {
 
             match header.block_type {
                 MetadataBlockType::VorbisComment => {
+                    let track_id = self.track().id as u64;
                     let mut builder = MetadataBuilder::new(FLAC_METADATA_INFO);
 
                     read_flac_comment_block(&mut reader, &mut builder)?;
+
+                    builder.move_media_to_track(track_id);
 
                     let rev = builder.build();
 
                     Ok(MapResult::SideData { data: SideData::Metadata { rev, side_data: vec![] } })
                 }
                 MetadataBlockType::Picture => {
+                    let track_id = self.track().id as u64;
+                    let visual = read_flac_picture_block(&mut reader)?;
+
                     let mut builder = MetadataBuilder::new(FLAC_METADATA_INFO);
 
-                    builder.add_visual(read_flac_picture_block(&mut reader)?);
+                    let mut track_builder = PerTrackMetadataBuilder::new(track_id);
+                    track_builder.add_visual(visual);
+                    builder.add_track(track_builder.build());
 
                     let rev = builder.build();
 

@@ -170,10 +170,13 @@ impl Mapper for OpusMapper {
 
             if sig == *OGG_OPUS_COMMENT_SIGNATURE {
                 // This packet should be a metadata packet containing a Vorbis Comment.
+                let track_id = self.track().id as u64;
                 let mut builder = MetadataBuilder::new(VORBIS_COMMENT_METADATA_INFO);
                 let mut side_data = Default::default();
 
                 vorbis::read_vorbis_comment(&mut reader, &mut builder, &mut side_data)?;
+
+                builder.move_media_to_track(track_id);
 
                 let rev = builder.build();
 
