@@ -101,3 +101,75 @@ impl Atom for SttsAtom {
         Ok(SttsAtom { entries, total_duration })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_duration_timing_consistency() {
+        // 3 samples with durations 100, 200, 100
+        let atom = SttsAtom {
+            entries: vec![
+                SampleDurationEntry { sample_count: 1, sample_delta: 100 },
+                SampleDurationEntry { sample_count: 1, sample_delta: 200 },
+                SampleDurationEntry { sample_count: 1, sample_delta: 100 },
+            ],
+            total_duration: 400,
+        };
+
+        assert_eq!(atom.find_timing_for_sample(0), Some((0, 100)));
+        assert_eq!(atom.find_timing_for_sample(1), Some((100, 200)));
+        assert_eq!(atom.find_timing_for_sample(2), Some((300, 100)));
+
+        // Verify timestamp→sample is consistent with sample→timing
+        for s in 0..3u32 {
+            let (ts, _dur) = atom.find_timing_for_sample(s).unwrap();
+            let found = atom.find_sample_for_timestamp(ts).unwrap();
+            assert_eq!(found, s, "inconsistency at sample {s}: timing gives ts={ts}, ts_sample gives {found}");
+        }
+    }
+
+    #[test]
+    fn constant_duration_timing_consistency() {
+        let atom = SttsAtom {
+            entries: vec![
+                SampleDurationEntry { sample_count: 3, sample_delta: 100 },
+            ],
+            total_duration: 300,
+        };
+
+        assert_eq!(atom.find_timing_for_sample(0), Some((0, 100)));
+        assert_eq!(atom.find_timing_for_sample(1), Some((100, 100)));
+        assert_eq!(atom.find_timing_for_sample(2), Some((200, 100)));
+
+        for s in 0..3u32 {
+            let (ts, _dur) = atom.find_timing_for_sample(s).unwrap();
+            let found = atom.find_sample_for_timestamp(ts).unwrap();
+            assert_eq!(found, s);
+        }
+    }
+
+    #[test]
+    fn timestamp_lookup_within_sample() {
+        let atom = SttsAtom {
+            entries: vec![
+                SampleDurationEntry { sample_count: 1, sample_delta: 100 },
+                SampleDurationEntry { sample_count: 1, sample_delta: 200 },
+                SampleDurationEntry { sample_count: 1, sample_delta: 100 },
+            ],
+            total_duration: 400,
+        };
+
+        assert_eq!(atom.find_sample_for_timestamp(0), Some(0));
+        assert_eq!(atom.find_sample_for_timestamp(50), Some(0));
+        assert_eq!(atom.find_sample_for_timestamp(99), Some(0));
+
+        assert_eq!(atom.find_sample_for_timestamp(100), Some(1));
+        assert_eq!(atom.find_sample_for_timestamp(200), Some(1));
+        assert_eq!(atom.find_sample_for_timestamp(299), Some(1));
+
+        assert_eq!(atom.find_sample_for_timestamp(300), Some(2));
+        assert_eq!(atom.find_sample_for_timestamp(350), Some(2));
+    }
+}
