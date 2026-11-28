@@ -110,10 +110,12 @@ impl<T: ParseChunkTag> ChunksReader<T> {
             }
 
             // The length of the chunk has been validated, so "consume" the chunk.
-            self.consumed = self.consumed.saturating_add(u64::from(chunk_len));
 
             match T::parse_tag(tag, chunk_len) {
-                Some(chunk) => return Ok(Some(chunk)),
+                Some(chunk) => {
+                    self.consumed = self.consumed.saturating_add(u64::from(chunk_len));
+                    return Ok(Some(chunk));
+                }
                 None => {
                     // As per the RIFF spec, unknown chunks are to be ignored.
                     info!(
@@ -122,7 +124,8 @@ impl<T: ParseChunkTag> ChunksReader<T> {
                         chunk_len
                     );
 
-                    reader.ignore_bytes(u64::from(chunk_len))?
+                    reader.ignore_bytes(u64::from(chunk_len))?;
+                    self.consumed = self.consumed.saturating_add(u64::from(chunk_len));
                 }
             }
         }
