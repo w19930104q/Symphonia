@@ -110,10 +110,11 @@ impl<T: ParseChunkTag> ChunksReader<T> {
             }
 
             // The length of the chunk has been validated, so "consume" the chunk.
-            self.consumed = self.consumed.saturating_add(u64::from(chunk_len));
-
             match T::parse_tag(tag, chunk_len) {
-                Some(chunk) => return Ok(Some(chunk)),
+                Some(chunk) => {
+                    self.consumed = self.consumed.saturating_add(u64::from(chunk_len));
+                    return Ok(Some(chunk));
+                }
                 None => {
                     // As per the RIFF spec, unknown chunks are to be ignored.
                     info!(
@@ -122,7 +123,22 @@ impl<T: ParseChunkTag> ChunksReader<T> {
                         chunk_len
                     );
 
-                    reader.ignore_bytes(u64::from(chunk_len))?
+                    let pos_before = reader.pos();
+
+                    match reader.ignore_bytes(u64::from(chunk_len)) {
+                        Ok(()) => {
+                            self.consumed =
+                                self.consumed.saturating_add(u64::from(chunk_len));
+                        }
+                        Err(e) => {
+                            // Short read: advance consumed by only what was actually skipped
+                            // so that the chunk cursor remains consistent on retry.
+                            let actually_skipped = reader.pos() - pos_before;
+                            self.consumed =
+                                self.consumed.saturating_add(actually_skipped);
+                            return Err(e.into());
+                        }
+                    }
                 }
             }
         }
@@ -132,8 +148,18 @@ impl<T: ParseChunkTag> ChunksReader<T> {
         if let Some(parent_len) = self.len {
             if self.consumed < parent_len {
                 let remaining = parent_len - self.consumed;
-                reader.ignore_bytes(remaining)?;
-                self.consumed += remaining;
+                let pos_before = reader.pos();
+
+                match reader.ignore_bytes(remaining) {
+                    Ok(()) => {
+                        self.consumed += remaining;
+                    }
+                    Err(e) => {
+                        let actually_skipped = reader.pos() - pos_before;
+                        self.consumed += actually_skipped;
+                        return Err(e.into());
+                    }
+                }
             }
 
             // Pad the chunk to the next 2-byte boundary.
