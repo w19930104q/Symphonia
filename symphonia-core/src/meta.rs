@@ -727,6 +727,9 @@ pub struct PerTrackMetadata {
 pub struct MetadataRevision {
     /// Information about the source of this revision of metadata.
     pub info: MetadataInfo,
+    /// An optional track identifier indicating which track this revision is associated with.
+    /// When `None`, the revision applies to the media as a whole.
+    pub track_id: Option<u32>,
     /// Media-level, global, metadata.
     ///
     /// The vast majority of metadata is media-level metadata.
@@ -745,8 +748,14 @@ impl MetadataBuilder {
     /// Instantiate a new `MetadataBuilder`.
     pub fn new(info: MetadataInfo) -> Self {
         let revision =
-            MetadataRevision { info, media: Default::default(), per_track: Default::default() };
+            MetadataRevision { info, track_id: None, media: Default::default(), per_track: Default::default() };
         MetadataBuilder { revision }
+    }
+
+    /// Set the track identifier this revision is associated with.
+    pub fn with_track_id(&mut self, track_id: u32) -> &mut Self {
+        self.revision.track_id = Some(track_id);
+        self
     }
 
     /// Add a media-level `Tag` to the metadata.
@@ -820,6 +829,11 @@ impl Metadata<'_> {
     /// Gets an immutable reference to the current, and therefore oldest, revision of the metadata.
     pub fn current(&self) -> Option<&MetadataRevision> {
         self.revisions.front()
+    }
+
+    /// Returns an iterator over all metadata revisions, from oldest to newest, without consuming them.
+    pub fn revisions(&self) -> impl Iterator<Item = &MetadataRevision> {
+        self.revisions.iter()
     }
 
     /// Skips to, and gets an immutable reference to the latest, and therefore newest, revision of

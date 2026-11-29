@@ -362,6 +362,7 @@ impl<'s> OggReader<'s> {
                 for data in side_data {
                     match data {
                         SideData::Metadata { rev, side_data } => {
+                            rev.track_id = Some(page.header.serial);
                             self.metadata.push(rev);
 
                             // Process side data.

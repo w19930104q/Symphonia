@@ -42,17 +42,13 @@ pub fn print_format(path: &Path, format: &mut Box<dyn FormatReader>) {
     print_media(format.media_info());
     print_tracks(format.tracks());
 
-    // Consume all metadata revisions up-to and including the latest.
-    loop {
-        if let Some(rev) = format.metadata().current() {
+    // Print all metadata revisions without consuming them, so that other
+    // consumers (e.g., the player) can still access them afterwards.
+    {
+        let meta = format.metadata();
+        for rev in meta.revisions() {
             print_meta_revision(rev);
         }
-
-        if format.metadata().is_latest() {
-            break;
-        }
-
-        format.metadata().pop();
     }
 
     print_chapters(format.chapters());
@@ -331,6 +327,11 @@ pub fn print_attachments(attachments: &[Attachment]) {
 }
 
 pub fn print_meta_revision(rev: &MetadataRevision) {
+    if let Some(track_id) = rev.track_id {
+        print_blank();
+        print_header(&format!("Metadata for Track #{:#x}", track_id));
+    }
+
     if !rev.media.tags.is_empty() || !rev.per_track.is_empty() {
         print_blank();
         print_header(&format!("Tags (From {})", rev.info.long_name));

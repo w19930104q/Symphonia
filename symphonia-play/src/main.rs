@@ -427,6 +427,13 @@ fn play_track(
     let tb = track.time_base;
     let dur = track.duration;
 
+    // Print the current metadata revision if it matches the selected track.
+    if let Some(rev) = reader.metadata().current() {
+        if rev.track_id.is_none() || rev.track_id == Some(opts.track_id) {
+            ui::print_update(rev);
+        }
+    }
+
     // Decode and play the packets belonging to the selected track.
     while let Some(packet) = reader.next_packet()? {
         // If the packet does not belong to the selected track, skip it.
@@ -439,7 +446,11 @@ fn play_track(
             reader.metadata().pop();
 
             if let Some(rev) = reader.metadata().current() {
-                ui::print_update(rev);
+                // Only display metadata if it belongs to the current track or
+                // has no specific track association (media-level metadata).
+                if rev.track_id.is_none() || rev.track_id == Some(opts.track_id) {
+                    ui::print_update(rev);
+                }
             }
         }
 
@@ -525,9 +536,11 @@ fn do_verification(finalization: FinalizeResult) -> Result<i32> {
 }
 
 fn dump_visuals(format: &mut Box<dyn FormatReader>, file_name: &OsStr) {
-    if let Some(metadata) = format.metadata().current() {
-        for (i, visual) in metadata.media.visuals.iter().enumerate() {
-            dump_visual(visual, file_name, i);
+    let mut idx = 0;
+    for rev in format.metadata().revisions() {
+        for visual in &rev.media.visuals {
+            dump_visual(visual, file_name, idx);
+            idx += 1;
         }
     }
 }
