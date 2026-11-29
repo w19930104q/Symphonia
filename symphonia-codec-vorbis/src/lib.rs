@@ -127,7 +127,15 @@ impl VorbisDecoder {
         let duration = 1 << ident.bs1_exp;
 
         let dsp =
-            Dsp { windows, channels: dsp_channels, imdct_short, imdct_long, prev_block_flag: None };
+            Dsp {
+                windows,
+                channels: dsp_channels,
+                imdct_short,
+                imdct_long,
+                prev_block_flag: None,
+                bs0: 1 << ident.bs0_exp,
+                bs1: 1 << ident.bs1_exp,
+            };
 
         Ok(VorbisDecoder {
             opts: *opts,
@@ -357,6 +365,7 @@ impl AudioDecoder for VorbisDecoder {
     }
 
     fn finalize(&mut self) -> FinalizeResult {
+        self.dsp.flush_tail(&mut self.buf, self.ident.n_channels, map_vorbis_channel);
         Default::default()
     }
 

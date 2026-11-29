@@ -6,6 +6,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use symphonia_core::dsp::mdct::Imdct;
+use symphonia_core::audio::{AudioBuffer, AudioMut};
 
 use super::window::Windows;
 
@@ -20,6 +21,10 @@ pub struct Dsp {
     pub windows: Windows,
     /// Previous block flag.
     pub prev_block_flag: Option<bool>,
+    /// Short block size.
+    pub bs0: usize,
+    /// Long block size.
+    pub bs1: usize,
 }
 
 impl Dsp {
@@ -29,6 +34,32 @@ impl Dsp {
         }
 
         self.prev_block_flag = None;
+    }
+
+    pub fn flush_tail(&mut self, buf: &mut AudioBuffer<f32>, n_channels: u8, map_ch: fn(u8, usize) -> usize) {
+        let Some(prev_block_flag) = self.prev_block_flag else {
+            return;
+        };
+
+        let prev_block_n = if prev_block_flag { self.bs1 } else { self.bs0 };
+        let n2 = prev_block_n >> 1;
+
+        let win = if prev_block_flag { &self.windows.long } else { &self.windows.short };
+
+        buf.clear();
+        buf.render_uninit(Some(n2));
+
+        for (i, channel) in self.channels.iter().enumerate() {
+            let ch_idx = map_ch(n_channels, i);
+            let Some(plane) = buf.plane_mut(ch_idx) else {
+                continue;
+            };
+            for (out, (&ov, &w)) in
+                plane[..n2].iter_mut().zip(channel.overlap[..n2].iter().zip(win.iter().rev()))
+            {
+                *out = ov * w;
+            }
+        }
     }
 }
 
@@ -143,3 +174,157 @@ fn overlap_add(out: &mut [f32], left: &[f32], right: &[f32], win: &[f32]) {
         *out = s0 * w0 + s1 * w1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symphonia_core::audio::{Audio, AudioBuffer, AudioSpec, Channels};
+    use symphonia_core::audio::Position;
+    use symphonia_core::dsp::mdct::Imdct;
+
+    fn map_ch(_n: u8, ch: usize) -> usize {
+        ch
+    }
+
+    fn make_dsp(bs0: usize, bs1: usize) -> Dsp {
+        let windows = Windows::new(bs0, bs1);
+        let bs0_exp = bs0.ilog2() as u8;
+        let bs1_exp = bs1.ilog2() as u8;
+        let channel = DspChannel::new(bs0_exp, bs1_exp);
+        let imdct_short = Imdct::new(bs0 >> 1);
+        let imdct_long = Imdct::new(bs1 >> 1);
+        Dsp {
+            windows,
+            channels: vec![channel],
+            imdct_short,
+            imdct_long,
+            prev_block_flag: None,
+            bs0,
+            bs1,
+        }
+    }
+
+    #[test]
+    fn flush_tail_no_prev_block_returns_empty() {
+        let mut dsp = make_dsp(256, 2048);
+        let spec = AudioSpec::new(48000, Channels::Positioned(Position::FRONT_CENTER));
+        let mut buf = AudioBuffer::<f32>::new(spec, 1024);
+
+        dsp.flush_tail(&mut buf, 1, map_ch);
+
+        assert_eq!(buf.frames(), 0);
+    }
+
+    #[test]
+    fn flush_tail_long_block_produces_windowed_overlap() {
+        let bs1: usize = 2048;
+        let bs0: usize = 256;
+        let mut dsp = make_dsp(bs0, bs1);
+
+        dsp.prev_block_flag = Some(true);
+        let n2 = bs1 >> 1;
+        for i in 0..n2 {
+            dsp.channels[0].overlap[i] = 1.0;
+        }
+
+        let spec = AudioSpec::new(48000, Channels::Positioned(Position::FRONT_CENTER));
+        let mut buf = AudioBuffer::<f32>::new(spec, n2);
+
+        dsp.flush_tail(&mut buf, 1, map_ch);
+
+        assert_eq!(buf.frames(), n2);
+        let plane = buf.plane(0).unwrap();
+
+        let win = &dsp.windows.long;
+        for i in 0..n2 {
+            let expected = 1.0 * win[n2 - 1 - i];
+            assert!(
+                (plane[i] - expected).abs() < 1e-6,
+                "mismatch at {i}: got {}, expected {}",
+                plane[i],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn flush_tail_short_block_produces_windowed_overlap() {
+        let bs0: usize = 256;
+        let bs1: usize = 2048;
+        let mut dsp = make_dsp(bs0, bs1);
+
+        dsp.prev_block_flag = Some(false);
+        let n2 = bs0 >> 1;
+        for i in 0..n2 {
+            dsp.channels[0].overlap[i] = 0.5;
+        }
+
+        let spec = AudioSpec::new(48000, Channels::Positioned(Position::FRONT_CENTER));
+        let mut buf = AudioBuffer::<f32>::new(spec, n2);
+
+        dsp.flush_tail(&mut buf, 1, map_ch);
+
+        assert_eq!(buf.frames(), n2);
+        let plane = buf.plane(0).unwrap();
+
+        let win = &dsp.windows.short;
+        for i in 0..n2 {
+            let expected = 0.5 * win[n2 - 1 - i];
+            assert!(
+                (plane[i] - expected).abs() < 1e-6,
+                "mismatch at {i}: got {}, expected {}",
+                plane[i],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn reset_clears_overlap() {
+        let bs0: usize = 256;
+        let bs1: usize = 2048;
+        let mut dsp = make_dsp(bs0, bs1);
+
+        dsp.prev_block_flag = Some(true);
+        let n2 = bs1 >> 1;
+        for i in 0..n2 {
+            dsp.channels[0].overlap[i] = 0.75;
+        }
+
+        dsp.reset();
+
+        assert!(dsp.prev_block_flag.is_none());
+        for &v in &dsp.channels[0].overlap[..n2] {
+            assert_eq!(v, 0.0);
+        }
+    }
+
+    #[test]
+    fn finalize_then_reset_no_leakage() {
+        let bs0: usize = 256;
+        let bs1: usize = 2048;
+        let mut dsp = make_dsp(bs0, bs1);
+
+        dsp.prev_block_flag = Some(true);
+        let n2 = bs1 >> 1;
+        for i in 0..n2 {
+            dsp.channels[0].overlap[i] = 1.0;
+        }
+
+        let spec = AudioSpec::new(48000, Channels::Positioned(Position::FRONT_CENTER));
+        let mut buf_a = AudioBuffer::<f32>::new(spec.clone(), n2);
+        dsp.flush_tail(&mut buf_a, 1, map_ch);
+        assert_eq!(buf_a.frames(), n2);
+
+        dsp.reset();
+
+        let mut buf_b = AudioBuffer::<f32>::new(spec.clone(), n2);
+        dsp.flush_tail(&mut buf_b, 1, map_ch);
+        assert_eq!(buf_b.frames(), 0);
+
+        for &v in &dsp.channels[0].overlap[..n2] {
+            assert_eq!(v, 0.0);
+        }
+    }
+}
+
