@@ -45,11 +45,15 @@ impl StscAtom {
             }
         }
 
-        // The index found above (left) is the exclusive upper bound of all entries where
-        // first_sample < sample_num. Therefore, the entry to return has an index of left-1. The
-        // index will never equal 0 so this is safe. If the table were empty, left == 1, thus calling
-        // get with an index of 0, and safely returning None.
-        self.entries.get(left - 1)
+        // The index found above (left) is the first entry where first_sample >= sample_num.
+        // If left points to an entry whose first_sample exactly equals sample_num, that is
+        // the correct entry; otherwise fall back to left-1.
+        if left < self.entries.len() && self.entries[left].first_sample == sample_num {
+            self.entries.get(left)
+        }
+        else {
+            self.entries.get(left - 1)
+        }
     }
 }
 
@@ -110,5 +114,93 @@ impl Atom for StscAtom {
         }
 
         Ok(StscAtom { entries })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_stsc(entries: Vec<(u32, u32)>) -> StscAtom {
+        // entries: Vec of (first_chunk_raw, samples_per_chunk)
+        // first_chunk_raw is 1-indexed as in the MP4 spec
+        let mut raw: Vec<StscEntry> = entries
+            .iter()
+            .map(|&(fc, spc)| StscEntry {
+                first_chunk: fc - 1,
+                first_sample: 0,
+                samples_per_chunk: spc,
+                sample_desc_index: 1,
+            })
+            .collect();
+
+        // Post-process to compute first_sample (same logic as Atom::read)
+        if raw.len() > 0 {
+            for i in 0..raw.len() - 1 {
+                let n = raw[i + 1].first_chunk - raw[i].first_chunk;
+                let chunk_samples = n * raw[i].samples_per_chunk;
+                raw[i + 1].first_sample = raw[i].first_sample + chunk_samples;
+            }
+        }
+
+        StscAtom { entries: raw }
+    }
+
+    #[test]
+    fn single_entry() {
+        let stsc = make_stsc(vec![(1, 1)]);
+        // All samples map to the only entry
+        assert_eq!(stsc.find_entry_for_sample(0).unwrap().first_sample, 0);
+        assert_eq!(stsc.find_entry_for_sample(5).unwrap().first_sample, 0);
+    }
+
+    #[test]
+    fn boundary_between_entries() {
+        // Two entries with different samples_per_chunk
+        // Entry 0: chunks 1-2 (0-1 in 0-indexed), spc=2 → samples 0-3
+        // Entry 1: chunks 3+ (2 in 0-indexed), spc=1 → samples 4+
+        let stsc = make_stsc(vec![(1, 2), (3, 1)]);
+
+        // Verify first_sample values
+        assert_eq!(stsc.entries[0].first_sample, 0);
+        assert_eq!(stsc.entries[1].first_sample, 4); // (3-1)*2 = 4
+
+        // Sample 3: should be in entry 0 (last sample before boundary)
+        assert_eq!(stsc.find_entry_for_sample(3).unwrap().first_sample, 0);
+
+        // Sample 4: exactly at the boundary → should be in entry 1
+        let entry = stsc.find_entry_for_sample(4).unwrap();
+        assert_eq!(entry.first_sample, 4, "boundary sample should map to entry 1");
+        assert_eq!(entry.samples_per_chunk, 1);
+
+        // Sample 5: beyond boundary → should be in entry 1
+        assert_eq!(stsc.find_entry_for_sample(5).unwrap().first_sample, 4);
+    }
+
+    #[test]
+    fn chunk_with_gap() {
+        // Entry 0: chunk 1 (0-indexed), spc=1 → sample 0
+        // Entry 1: chunk 3 (2-indexed), spc=1 → samples 1+ (gap at chunk 1)
+        let stsc = make_stsc(vec![(1, 1), (3, 1)]);
+
+        assert_eq!(stsc.entries[0].first_sample, 0);
+        assert_eq!(stsc.entries[1].first_sample, 2); // (3-1)*1 = 2
+
+        // Sample 0: entry 0
+        assert_eq!(stsc.find_entry_for_sample(0).unwrap().first_sample, 0);
+
+        // Sample 1: should be in entry 0 (before boundary)
+        assert_eq!(stsc.find_entry_for_sample(1).unwrap().first_sample, 0);
+
+        // Sample 2: exactly at the boundary → should be in entry 1
+        let entry = stsc.find_entry_for_sample(2).unwrap();
+        assert_eq!(entry.first_sample, 2, "boundary with gap should map to entry 1");
+        assert_eq!(entry.samples_per_chunk, 1);
+    }
+
+    #[test]
+    fn empty_entries() {
+        let stsc = StscAtom { entries: vec![] };
+        assert_eq!(stsc.find_entry_for_sample(0), None);
     }
 }

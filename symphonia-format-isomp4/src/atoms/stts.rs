@@ -72,6 +72,60 @@ impl SttsAtom {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_stts(deltas: &[u32]) -> SttsAtom {
+        let entries: Vec<SampleDurationEntry> = deltas
+            .iter()
+            .map(|&d| SampleDurationEntry { sample_count: 1, sample_delta: d })
+            .collect();
+        let total_duration: u64 = entries
+            .iter()
+            .map(|e| u64::from(e.sample_count) * u64::from(e.sample_delta))
+            .sum();
+        SttsAtom { entries, total_duration }
+    }
+
+    #[test]
+    fn variable_rate_timing() {
+        let stts = make_stts(&[100, 200, 100]);
+
+        assert_eq!(stts.find_timing_for_sample(0), Some((0, 100)));
+        assert_eq!(stts.find_timing_for_sample(1), Some((100, 200)));
+        assert_eq!(stts.find_timing_for_sample(2), Some((300, 100)));
+        assert_eq!(stts.find_timing_for_sample(3), None);
+    }
+
+    #[test]
+    fn variable_rate_seek() {
+        let stts = make_stts(&[100, 200, 100]);
+
+        assert_eq!(stts.find_sample_for_timestamp(0), Some(0));
+        assert_eq!(stts.find_sample_for_timestamp(99), Some(0));
+        assert_eq!(stts.find_sample_for_timestamp(100), Some(1));
+        assert_eq!(stts.find_sample_for_timestamp(299), Some(1));
+        assert_eq!(stts.find_sample_for_timestamp(300), Some(2));
+        assert_eq!(stts.find_sample_for_timestamp(400), None);
+    }
+
+    #[test]
+    fn roundtrip_consistency() {
+        let stts = make_stts(&[100, 200, 100]);
+
+        for ts in 0..stts.total_duration {
+            let sample_num = stts.find_sample_for_timestamp(ts).unwrap();
+            let (sample_ts, sample_dur) = stts.find_timing_for_sample(sample_num).unwrap();
+            assert!(
+                ts >= sample_ts && ts < sample_ts + u64::from(sample_dur),
+                "ts={} maps to sample {} with range [{}, {})",
+                ts, sample_num, sample_ts, sample_ts + u64::from(sample_dur)
+            );
+        }
+    }
+}
+
 impl Atom for SttsAtom {
     fn read<R: ReadAtom>(it: &mut AtomIterator<R>, _header: &AtomHeader) -> Result<Self> {
         let (_, _) = it.read_extended_header()?;

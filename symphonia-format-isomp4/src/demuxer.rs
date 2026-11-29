@@ -409,17 +409,17 @@ impl<'s> IsoMp4Reader<'s> {
         let seg = &self.segs[info.seg_idx];
 
         // Get the sample data descriptor.
-        let sample_data_desc = seg.sample_data(track.track_num, track.next_sample, false)?;
+        let sample_data_desc = seg.sample_data(track.track_num, track.next_sample, true)?;
 
-        // The sample base position in the sample data descriptor remains constant if the sample
-        // followed immediately after the previous sample. In this case, the track state's
-        // next_sample_pos is the position of the current sample. If the base position has jumped,
-        // then the base position is the position of current the sample.
-        let pos = if sample_data_desc.base_pos > track.next_sample_pos {
-            sample_data_desc.base_pos
-        }
-        else {
-            track.next_sample_pos
+        // Compute the exact byte position of the sample from the tables. The chunk offset
+        // (base_pos) plus the within-chunk offset (computed by summing preceding sample sizes)
+        // gives the absolute file position. This avoids relying on the next_sample_pos
+        // heuristic which can drift after seeking in variable frame-rate streams with
+        // non-trivial chunk layouts.
+        let pos = sample_data_desc.base_pos
+            + match sample_data_desc.offset {
+                Some(o) => o,
+                None => return decode_error("isomp4: missing sample offset"),
         };
 
         // Advance the track's current segment to the next sample's segment.
