@@ -105,8 +105,28 @@ impl LogicalStream {
         self.read_page_init(page, false)
     }
 
+    /// Read a page after a seek operation.
+    ///
+    /// This is the same as `read_page` except the caller supplies the page's absolute
+    /// granule position (`seek_page_absgp`) from the bisection-landing page so that
+    /// the first-page-after-reset timestamp can be anchored correctly even when
+    /// `prev_page_info` is `None`.
+    pub fn read_page_seek(&mut self, page: &Page<'_>, seek_page_absgp: u64) -> Result<Vec<SideData>> {
+        self.read_page_init_seek(page, false, seek_page_absgp)
+    }
+
     /// Read a page. Specifying whether this is the initial bitstream page.
     pub fn read_page_init(&mut self, page: &Page<'_>, is_init_page: bool) -> Result<Vec<SideData>> {
+        self.read_page_init_seek(page, is_init_page, page.header.absgp)
+    }
+
+    /// Internal helper: read a page with an explicit absolute granule position.
+    fn read_page_init_seek(
+        &mut self,
+        page: &Page<'_>,
+        is_init_page: bool,
+        seek_page_absgp: u64,
+    ) -> Result<Vec<SideData>> {
         // Side data vector. This will not allocate unless data is pushed to it (normal case).
         let mut side_data = Vec::new();
 
@@ -207,7 +227,7 @@ impl LogicalStream {
         if num_prev_packets < self.packets.len() {
             // The page's timestamp is one past the last valid frame in the last completed packet
             // in this page.
-            let page_end_ts = self.mapper.absgp_to_ts(page.header.absgp);
+            let page_end_ts = self.mapper.absgp_to_ts(seek_page_absgp);
 
             // Update previous page information with the timestamp.
             let prev_page = self
@@ -223,11 +243,24 @@ impl LogicalStream {
                 ts
             }
             else {
-                let is_single_page_stream =
-                    page.header.is_last_page && (is_init_page || self.is_single_page_stream());
-
                 // The lower-bound for the page's start timestamp.
                 let page_start_ts_raw = page_end_ts.saturating_sub(total_pkt_dur);
+
+                // When the start bound is available and matches this page, prefer
+                // the bound's timestamp (which was computed from the probed first
+                // bitstream page). This ensures the correct start timestamp is used
+                // after a seek lands on the first bitstream page of the chain.
+                let page_start_ts_from_bound = match self.start_bound {
+                    Some(b) if b.seq == page.header.sequence => Some(b.ts),
+                    _ => None,
+                };
+
+                if let Some(ts) = page_start_ts_from_bound {
+                    ts
+                }
+                else {
+                let is_single_page_stream =
+                    page.header.is_last_page && (is_init_page || self.is_single_page_stream());
 
                 if is_single_page_stream {
                     // In a single-page stream that begins at t = 0, the page end timestamp is the
@@ -275,6 +308,7 @@ impl LogicalStream {
                     // found.
                     page_start_ts_raw
                 }
+                } // end of start_bound check
             };
 
             let mut next_pkt_pts = page_start_ts;

@@ -247,6 +247,11 @@ impl<'s> OggReader<'s> {
                 }
             }
 
+            // Save the page's absolute granule position before resetting streams,
+            // so the target stream can anchor its first-page timestamp correctly
+            // using the known end timestamp of the bisection-landing page.
+            let seek_page_absgp = self.pages.header().absgp;
+
             // Reset all logical bitstreams since the physical stream will be reading from a new
             // location now.
             for (&s, stream) in self.streams.iter_mut() {
@@ -254,23 +259,24 @@ impl<'s> OggReader<'s> {
 
                 // Read in the current page since it contains our timestamp.
                 if s == serial {
-                    stream.read_page(&self.pages.page())?;
+                    stream.read_page_seek(&self.pages.page(), seek_page_absgp)?;
                 }
             }
         }
 
         // Consume packets until reaching the desired timestamp.
+        // Packets from non-target streams are consumed (not just peeked) so the
+        // loop makes forward progress across interleaved multi-stream pages.
         let actual_ts = loop {
             match self.peek_logical_packet() {
                 Some(packet) => {
-                    // Skip packets not belonging to the stream being seeked.
                     if packet.track_id != serial {
+                        self.discard_logical_packet();
                         continue;
                     }
 
                     match packet.pts.checked_add(packet.dur) {
                         Some(next_packet_ts) if next_packet_ts < target_ts => (),
-                        // Packet exceeds the requested timestamp, or the representable range.
                         _ => break packet.pts,
                     };
 
@@ -278,13 +284,19 @@ impl<'s> OggReader<'s> {
                 }
                 _ => match self.read_page() {
                     Ok(_) => (),
+                    Err(Error::ResetRequired) => {
+                        // A chain boundary was encountered. If the target stream
+                        // no longer exists (because start_new_physical_stream
+                        // replaced all streams), the seek target was out of range.
+                        if !self.streams.contains_key(&serial) {
+                            return seek_error(SeekErrorKind::OutOfRange);
+                        }
+                        continue;
+                    }
                     Err(Error::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
-                        // If all streams have read their last page, then the seek was out-of-range.
                         if self.have_all_streams_read_last_page() {
                             return seek_error(SeekErrorKind::OutOfRange);
                         }
-
-                        // If a stream did not read its last page then this is an unexpected EOF.
                         return Err(Error::IoError(err));
                     }
                     Err(err) => return Err(err),
